@@ -80,6 +80,18 @@ uv run python -m whereabouts evaluate run evaluation_data/au_v1.json \
 uv run python -m whereabouts evaluate review --runs evaluation_runs --port 8765
 ```
 
+After importing a CSV (or using an existing JSON dataset), run an evaluation with `just`:
+
+```bash
+just evaluate-dataset evaluation_data/au_v1.json au_all_sm
+just evaluate-dataset evaluation_data/au_v1.json au_all_sm skipphrase 0.7
+```
+
+Arguments are dataset, reference database, optional algorithm (`standard`, `skipphrase`,
+or `trigram`; default `standard`), and optional threshold (default `0.5`).
+Quote paths containing spaces. Results are saved under `evaluation_runs`.
+Use the direct CLI for multiple thresholds or other options such as top-k and batch size.
+
 * **Review UI:** Compare baseline vs. challenger runs, filter regressions or shared failures, inspect ranked candidates, and launch built-in variations on development datasets (custom Python pipelines are CLI-only). Binds to loopback, enforces Host/Origin checks, and requires a token for writes.
 * **Run artifacts:** Saved as immutable JSON files in `evaluation_runs/` (never overwritten). Records SHA-256 hashes (dataset, DB, package source, generated query), Git revision/dirty state, config, Python/DuckDB versions, candidates, metrics, and timings. Changes to inputs or source mid-run abort the save. Remote DBs are unsupported.
 * **Timing:** Records setup, one warm-up batch, and measured batches separately. Hashing and scoring are excluded; candidate materialization and input-table prep are included. This is a warm-run measurement—compare only on the same machine, DB, batch size, and top-k.

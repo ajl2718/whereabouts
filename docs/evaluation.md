@@ -4,6 +4,14 @@ Both the Streamlit app and the CLI review UI are single-user, loopback-only deve
 
 ### Streamlit app
 
+With [just](https://just.systems/) installed, run from the repository:
+
+```bash
+just evaluate
+```
+
+Or launch directly without `just`:
+
 ```bash
 uv run --extra evaluation streamlit run whereabouts/evaluation/streamlit_app.py \
   --server.address 127.0.0.1 --browser.gatherUsageStats false
@@ -71,6 +79,18 @@ uv run python -m whereabouts evaluate run evaluation_data/au_v1.json \
 # 3. Launch local review UI at [http://127.0.0.1:8765](http://127.0.0.1:8765) (Ctrl+C to stop)
 uv run python -m whereabouts evaluate review --runs evaluation_runs --port 8765
 ```
+
+After importing a CSV (or using an existing JSON dataset), run an evaluation with `just`:
+
+```bash
+just evaluate-dataset evaluation_data/au_v1.json au_all_sm
+just evaluate-dataset evaluation_data/au_v1.json au_all_sm skipphrase 0.7
+```
+
+Arguments are dataset, reference database, optional algorithm (`standard`, `skipphrase`,
+or `trigram`; default `standard`), and optional threshold (default `0.5`).
+Quote paths containing spaces. Results are saved under `evaluation_runs`.
+Use the direct CLI for multiple thresholds or other options such as top-k and batch size.
 
 * **Review UI:** Compare baseline vs. challenger runs, filter regressions or shared failures, inspect ranked candidates, and launch built-in variations on development datasets (custom Python pipelines are CLI-only). Binds to loopback, enforces Host/Origin checks, and requires a token for writes.
 * **Run artifacts:** Saved as immutable JSON files in `evaluation_runs/` (never overwritten). Records SHA-256 hashes (dataset, DB, package source, generated query), Git revision/dirty state, config, Python/DuckDB versions, candidates, metrics, and timings. Changes to inputs or source mid-run abort the save. Remote DBs are unsupported.

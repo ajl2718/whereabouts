@@ -157,9 +157,28 @@ comparisons, and a local label-review UI, see the [evaluation harness guide](doc
 Launch the Streamlit experiment app (CSV matching, row-level error labels, saved
 runs, and isolated Git-version comparisons):
 
+With [just](https://just.systems/) installed, run from the repository:
+
+```bash
+just evaluate
+```
+
+Or launch directly without `just`:
+
 ```bash
 uv run --extra evaluation streamlit run whereabouts/evaluation/streamlit_app.py --server.address 127.0.0.1 --browser.gatherUsageStats false
 ```
+
+To evaluate a JSON dataset directly:
+
+```bash
+just evaluate-dataset evaluation_data/au_v1.json au_all_sm
+just evaluate-dataset evaluation_data/au_v1.json au_all_sm skipphrase 0.7
+```
+
+Arguments are dataset, reference database, optional algorithm (default `standard`),
+and optional threshold (default `0.5`). See the [evaluation harness guide](docs/evaluation.md)
+for CSV import and the equivalent CLI commands.
 
 The algorithm employs simple record linkage techniques, making it suitable for implementation in around 10 lines of SQL. It is based on the following papers:
 

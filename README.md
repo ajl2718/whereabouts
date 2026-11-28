@@ -157,6 +157,14 @@ comparisons, and a local label-review UI, see the [evaluation harness guide](doc
 Launch the Streamlit experiment app (CSV matching, row-level error labels, saved
 runs, and isolated Git-version comparisons):
 
+With [just](https://just.systems/) installed, run from the repository:
+
+```bash
+just evaluate
+```
+
+Or launch directly without `just`:
+
 ```bash
 uv run --extra evaluation streamlit run whereabouts/evaluation/streamlit_app.py --server.address 127.0.0.1 --browser.gatherUsageStats false
 ```

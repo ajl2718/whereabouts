@@ -4,6 +4,14 @@ Both the Streamlit app and the CLI review UI are single-user, loopback-only deve
 
 ### Streamlit app
 
+With [just](https://just.systems/) installed, run from the repository:
+
+```bash
+just evaluate
+```
+
+Or launch directly without `just`:
+
 ```bash
 uv run --extra evaluation streamlit run whereabouts/evaluation/streamlit_app.py \
   --server.address 127.0.0.1 --browser.gatherUsageStats false

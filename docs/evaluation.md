@@ -19,6 +19,35 @@ uv run --extra evaluation streamlit run whereabouts/evaluation/streamlit_app.py 
 
 * **Match addresses:** Select a repo CSV or upload one with `input_address` and `best_match` columns. Pick an algorithm, reference DB snapshot within `whereabouts/models`, threshold, top-k, batch size, and experiment name.
 * **Results:** Green/red rows show label agreement (case/whitespace-normalized only)—not verified gold accuracy. Missing or below-threshold predictions count as incorrect.
+* **Pair similarities:** The result table and CSV export include input-to-correct and
+  input-to-matched similarity. These diagnostics reuse the selected algorithm's input
+  cleaning and raw scoring (standard: alpha/numeric overlap; skipphrase: Jaro times
+  numeric overlap; trigram: n-gram Jaccard times numeric overlap), without candidate
+  retrieval, numeric eligibility filters, ranking, or acceptance thresholds.
+  For multiple acceptable references, correct similarity is the maximum resolved score.
+  Blank means unavailable, not zero: for example, a missing prediction, a label absent
+  from the reference snapshot, or locality-only expectations.
+  Diagnostics use the **current implementation**, including for historical runs;
+  historical algorithm scores remain untouched in the original run evidence.
+  The approved reference snapshot must match the saved run's checksum. If it is missing
+  or changed, the app reports the problem and only retained original candidate scores
+  can be displayed. Custom pipelines do not support pair diagnostics.
+* **Correcting expected matches:** Select a result row and click **Choose a different
+  correct match** to open a dialog. Filter the run's reference snapshot by exact suburb,
+  postcode, state, and/or a literal substring of `addr` (legacy databases use their
+  address label). Filters ignore case and repeated whitespace and are combined with
+  AND; at least one is required. Results are paginated in groups of 100.
+  Select an address and click **Save correct match**. The algorithm's prediction is
+  not replaced. Expected-label proposals are append-only records in
+  `evaluation_runs/reviews.sqlite3`, keyed by dataset checksum and case ID, and apply
+  when reopening any run on that dataset. Corrections remain `needs_review` and clear
+  old verification evidence. Proposals store the canonical `addr` label rather than
+  a snapshot-specific reference ID, so they can be used with other snapshots.
+  Agreement, row colors, and error counts reflect proposals
+  in the app; original CSVs, saved runs, and baseline/challenger comparisons stay
+  unchanged. JSON exports contain original evidence plus proposals and reviewed results;
+  CSV exports contain the displayed labels and similarities. Use `evaluate export-reviewed`
+  to produce a new dataset version for subsequent evaluations.
 * **Error tagging:** Click any incorrect row to add a free-text error type (empty text clears it). Tags are stored as run-specific, append-only records in `evaluation_runs/errors.sqlite3` and never modify the CSV or run evidence.
 * **Saving & archiving:** Runs save automatically and can be reopened without re-executing, or exported as JSON/CSV. A downloaded JSON alone isn't executable—keep the local run directory, source snapshots, lockfiles, and reference DB snapshots for reproducibility.
 * **Comparing runs:** Requires identical datasets and reference snapshots. Measured geocoding time excludes setup, warm-up, and scoring; wall time includes worktree prep, env startup, and first-run installs. Compare speed only on the same machine with matching settings.

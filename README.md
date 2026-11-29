@@ -169,6 +169,11 @@ Or launch directly without `just`:
 uv run --extra evaluation streamlit run whereabouts/evaluation/streamlit_app.py --server.address 127.0.0.1 --browser.gatherUsageStats false
 ```
 
+Results include input-to-correct and input-to-matched algorithm similarity scores.
+Select a row and choose **Choose a different correct match** to search reference
+addresses by suburb, postcode, state, and address substring. Expected-label
+corrections are saved separately; original predictions and run evidence stay unchanged.
+
 To evaluate a JSON dataset directly:
 
 ```bash

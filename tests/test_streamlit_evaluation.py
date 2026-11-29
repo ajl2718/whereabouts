@@ -11,7 +11,13 @@ pytest.importorskip("streamlit")
 from streamlit.testing.v1 import AppTest
 
 from whereabouts.evaluation import streamlit_app as app
-from whereabouts.evaluation.dataset import AcceptableMatch, EvaluationCase, write_json
+from whereabouts.evaluation.dataset import (
+    AcceptableMatch,
+    EvaluationCase,
+    ReviewStore,
+    file_hash,
+    write_json,
+)
 from whereabouts.evaluation.engine import RunConfig, score_case
 
 
@@ -60,9 +66,18 @@ def test_annotations_are_run_specific_and_clearable(tmp_path: Path) -> None:
     assert list(frame.columns) == [
         "input_address",
         "matched_address",
+        "matched_similarity",
         "correct_address",
+        "correct_similarity",
     ]
     assert frame.iloc[2]["matched_address"] == ""
+    assert (
+        frame.iloc[0]["matched_similarity"]
+        == frame.iloc[0]["correct_similarity"]
+        == 0.9
+    )
+    assert pd.isna(frame.iloc[1]["correct_similarity"])
+    assert pd.isna(frame.iloc[2]["matched_similarity"])
 
 
 def test_streamlit_loads_results_metrics_error_breakdown_and_selection(
@@ -161,10 +176,13 @@ def test_match_button_imports_csv_runs_selected_configuration_and_saves_results(
         assert len({case.case_id for case in imported.cases}) == 3
         calls.append((config, experiment, version))
         path = output / ("a" * 32 + ".json")
-        write_json(path, example_run())
+        run = example_run()
+        run["database"] = {"path": str(alternate), "sha256": file_hash(alternate)}
+        write_json(path, run)
         return path
 
     monkeypatch.setattr(app, "run_version", match)
+    monkeypatch.setattr(app, "add_pair_similarities", lambda run, reference: run)
     test = AppTest.from_string(
         "from whereabouts.evaluation.streamlit_app import main\nmain()"
     ).run()
@@ -203,6 +221,197 @@ def test_match_button_imports_csv_runs_selected_configuration_and_saves_results(
     assert not test.exception
     assert "input_address and best_match" in test.error[0].value
     assert len(calls) == 1
+
+
+def test_correct_match_dialog_filters_selects_and_persists_a_label_proposal(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(app, "ROOT", tmp_path)
+    monkeypatch.setattr(app, "RUNS", tmp_path / "runs")
+    models = tmp_path / "whereabouts/models"
+    models.mkdir(parents=True)
+    reference = models / "reference.db"
+    with duckdb.connect(str(reference)) as con:
+        con.execute("""
+            CREATE TABLE addrtext_with_detail AS
+            SELECT * FROM (VALUES
+                (1, 'CORRECT', 'CORRECT', 'BRUNSWICK', 'VIC', '3056'),
+                (2, 'WRONG', 'WRONG', 'BRUNSWICK', 'VIC', '3056'),
+                (3, 'OTHER', '115 SYDNEY RD', 'BRUNSWICK', 'NSW', '3056'),
+                (4, 'OTHER', '115 SYDNEY RD', 'BRUNSWICK', 'VIC', '9999')
+            ) AS t(addr_id, address_label, addr, suburb, state, postcode)
+        """)
+    run = example_run()
+    run["dataset"] = {"sha256": "dataset-checksum"}
+    run["database"] = {"path": str(reference), "sha256": file_hash(reference)}
+    run["rows"][1]["case"]["label_status"] = "verified"
+    run["rows"][1]["case"]["evidence"] = "Original reference evidence"
+    path = app.RUNS / f"{run['run_id']}.json"
+    write_json(path, run)
+    before = file_hash(path)
+    monkeypatch.setattr(app, "add_pair_similarities", lambda run, reference: run)
+    test = AppTest.from_string(
+        "from whereabouts.evaluation.streamlit_app import main\nmain()"
+    )
+    test.session_state["active_run"] = str(path)
+    test.session_state[f"results-{run['run_id']}"] = {
+        "selection": {"rows": [1], "columns": []},
+    }
+    test.run()
+    next(
+        button
+        for button in test.button
+        if button.label == "Choose a different correct match"
+    ).click()
+    test.run()
+    assert not test.exception
+    assert not test.error
+    for label, value in (
+        ("Filter suburb (exact)", "brunswick"),
+        ("Filter postcode (exact)", "3056"),
+        ("Filter state (exact)", "vic"),
+        ("Address contains", "wrong"),
+    ):
+        next(field for field in test.text_input if field.label == label).set_value(
+            value
+        )
+    next(button for button in test.button if button.label == "Find addresses").click()
+    test.run()
+    assert not test.exception
+    assert not test.error
+    selector = next(
+        field for field in test.selectbox if field.label == "Correct reference address"
+    )
+    assert selector.options == ["Select an address", "WRONG (ID 2)"]
+    selector.set_value("2")
+    test.run()
+    next(
+        button for button in test.button if button.label == "Save correct match"
+    ).click()
+    test.run()
+    assert not test.exception
+    assert not test.error
+    proposals = ReviewStore(app.RUNS / "reviews.sqlite3").latest("dataset-checksum")
+    proposal = proposals["1"]
+    assert proposal["acceptable"] == [
+        {
+            "address": "WRONG",
+            "reference_id": None,
+            "locality": None,
+            "postcode": None,
+        }
+    ]
+    assert proposal["label_status"] == "needs_review"
+    assert proposal["evidence"] == ""
+    assert file_hash(path) == before
+    displayed = test.dataframe[0].value
+    assert displayed.iloc[1]["correct_address"] == "WRONG"
+    assert app.reviewed_run(run, proposals)["rows"][1]["agreement"]
+    assert run["rows"][1]["case"]["acceptable"][0]["address"] == "CORRECT"
+    assert run["rows"][1]["selected"]["address"] == "WRONG"
+    reopened = AppTest.from_string(
+        "from whereabouts.evaluation.streamlit_app import main\nmain()"
+    )
+    reopened.session_state["active_run"] = str(path)
+    reopened.run()
+    assert reopened.dataframe[0].value.iloc[1]["correct_address"] == "WRONG"
+    assert not any(field.label == "Filter suburb (exact)" for field in test.text_input)
+
+
+def test_result_review_rejects_changed_or_unapproved_reference_snapshots(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(app, "ROOT", tmp_path)
+    models = tmp_path / "whereabouts/models"
+    models.mkdir(parents=True)
+    reference = models / "reference.db"
+    with duckdb.connect(str(reference)) as con:
+        con.execute("CREATE TABLE addresses AS SELECT 'ORIGINAL' AS address")
+    run = {"database": {"path": str(reference), "sha256": file_hash(reference)}}
+    approved = app.approved_reference_databases()
+    assert app.run_reference(run, approved) == reference.resolve()
+    with duckdb.connect(str(reference)) as con:
+        con.execute("UPDATE addresses SET address = 'CHANGED'")
+    with pytest.raises(ValueError, match="differs"):
+        app.run_reference(run, approved)
+    outside = tmp_path / "external.db"
+    outside.write_bytes(reference.read_bytes())
+    with pytest.raises(ValueError, match="Select a reference database"):
+        app.run_reference(
+            {"database": {"path": str(outside), "sha256": file_hash(outside)}},
+            approved,
+        )
+
+
+def test_pair_similarity_columns_score_expected_and_predicted_references(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from whereabouts.evaluation import reference as reference_module
+
+    monkeypatch.setattr(
+        reference_module,
+        "load_libraries",
+        lambda con: con.execute("CREATE MACRO unaccent(value) AS strip_accents(value)"),
+    )
+    reference = tmp_path / "reference.db"
+    with duckdb.connect(str(reference)) as con:
+        con.execute("""
+            CREATE TABLE addrtext_with_detail AS
+            SELECT * FROM (VALUES
+                (1, '115 SYDNEY RD BRUNSWICK VIC 3056', ['115', '3056']),
+                (2, '115 OTHER ST BRUNSWICK VIC 3056', ['115', '3056'])
+            ) AS t(addr_id, addr, numeric_tokens)
+        """)
+        con.execute("""
+            ALTER TABLE addrtext_with_detail ADD COLUMN address_label VARCHAR;
+            UPDATE addrtext_with_detail SET address_label = addr;
+            ALTER TABLE addrtext_with_detail ADD COLUMN suburb VARCHAR;
+            ALTER TABLE addrtext_with_detail ADD COLUMN state VARCHAR;
+            ALTER TABLE addrtext_with_detail ADD COLUMN postcode VARCHAR;
+            ALTER TABLE addrtext_with_detail ADD COLUMN latitude DOUBLE;
+            ALTER TABLE addrtext_with_detail ADD COLUMN longitude DOUBLE;
+        """)
+    cases = [
+        EvaluationCase(
+            "one",
+            "115 Sydney Rd Brunswick",
+            [
+                AcceptableMatch(reference_id="1"),
+                AcceptableMatch(reference_id="2"),
+            ],
+        ),
+        EvaluationCase(
+            "two", "115 Sydney Rd Brunswick", [AcceptableMatch(address="MISSING")]
+        ),
+    ]
+    run = {
+        "config": {"how": "standard"},
+        "rows": [
+            score_case(
+                cases[0],
+                [
+                    {
+                        "address": "115 OTHER ST BRUNSWICK VIC 3056",
+                        "reference_id": "2",
+                        "score": 0.8,
+                    }
+                ],
+                0.5,
+            ),
+            score_case(cases[1], [], 0.5),
+        ],
+    }
+    before = dict(run["rows"][0])
+    scored = app.add_pair_similarities(run, reference)
+    frame = app.result_frame(scored)
+    assert frame.iloc[0]["correct_similarity"] == 0.5
+    assert frame.iloc[0]["matched_similarity"] == pytest.approx(1 / 6)
+    assert pd.isna(frame.iloc[1]["correct_similarity"])
+    assert pd.isna(frame.iloc[1]["matched_similarity"])
+    assert run["rows"][0] == before
 
 
 def test_reference_lookup_tab_works_without_an_evaluation_and_reports_invalid_filters(

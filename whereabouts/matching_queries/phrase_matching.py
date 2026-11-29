@@ -94,6 +94,7 @@ def candidate_steps(
     index_table: str,
     max_frequency: int,
     scorer: str,
+    candidate_table: str = "input_proposed_match",
 ) -> list[QueryStep]:
     return [
         query_step(
@@ -147,7 +148,7 @@ def candidate_steps(
             """,
             output_table_name="match",
             input_table_names={
-                "candidates": "input_proposed_match",
+                "candidates": candidate_table,
                 "inputs": "input_addresses_with_numerics",
                 "reference": "remote.addrtext_with_detail",
             },

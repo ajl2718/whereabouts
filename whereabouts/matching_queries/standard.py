@@ -5,7 +5,9 @@ from ..QueryPipeline import QueryPipeline
 from ..constants import MAX_PHRASE_FREQUENCY
 
 
-def create_matching_query(con: DuckDBPyConnection) -> QueryPipeline:
+def create_matching_query(
+    con: DuckDBPyConnection, *, pair_scoring: bool = False
+) -> QueryPipeline:
     """
     Clean the pipeline for the standard query matching process. This pipeline consists of the following steps:
     1. Clean the input addresses by removing special characters and converting to uppercase.
@@ -145,12 +147,15 @@ def create_matching_query(con: DuckDBPyConnection) -> QueryPipeline:
         FROM {input_table1} t1
         INNER JOIN {input_table2} t2 ON t1.address_id1 = t2.address_id
         INNER JOIN {input_table3} t3 ON t1.address_id2 = t3.addr_id
-        WHERE list_overlap(t2.numeric_tokens, t3.numeric_tokens, 0.2)""",
+        {numeric_filter}""",
         output_table_name="unnested_addresses_with_details",
         input_table_names={
-            "input_table1": "unnested_matches",
+            "input_table1": "evaluation_pairs" if pair_scoring else "unnested_matches",
             "input_table2": "input_addresses_with_alpha_tokens",
             "input_table3": "remote.addrtext_with_detail",
+            "numeric_filter": ""
+            if pair_scoring
+            else "WHERE list_overlap(t2.numeric_tokens, t3.numeric_tokens, 0.2)",
         },
         step_name="Extract match candidate details",
         step_description="Extracts detailed information for the matched address candidates.",
@@ -195,7 +200,11 @@ def create_matching_query(con: DuckDBPyConnection) -> QueryPipeline:
         else 0.0 end as similarity
         FROM {input_table}""",
         output_table_name="matched_addresses_with_similarities",
-        input_table_names={"input_table": "top_50_candidates"},
+        input_table_names={
+            "input_table": "unnested_addresses_with_details"
+            if pair_scoring
+            else "top_50_candidates"
+        },
         step_name="Compute Similarity",
         step_description="Computes the similarity between input addresses and matched addresses.",
     )
@@ -265,6 +274,18 @@ def create_matching_query(con: DuckDBPyConnection) -> QueryPipeline:
         step_name="Rejoin all inputs",
         step_description="Left-joins matches back to input addresses so unmatched rows are preserved.",
     )
+
+    if pair_scoring:
+        return QueryPipeline(
+            con,
+            [
+                clean_addresses,
+                create_address_numerics,
+                create_address_alpha_tokens,
+                extract_match_candidate_details,
+                compute_similarity,
+            ],
+        )
 
     pipeline = QueryPipeline(
         con=con,

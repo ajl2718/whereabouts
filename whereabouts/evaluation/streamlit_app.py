@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import Counter
+from dataclasses import replace
 import hashlib
 import json
 import logging
@@ -14,9 +15,26 @@ import duckdb
 import pandas as pd
 import streamlit as st
 
-from whereabouts.evaluation.dataset import file_hash, import_csv
-from whereabouts.evaluation.engine import RunConfig, compare_runs, load_run
-from whereabouts.evaluation.reference import ReferenceFilters, lookup_reference
+from whereabouts.evaluation.dataset import (
+    AcceptableMatch,
+    EvaluationCase,
+    ReviewStore,
+    file_hash,
+    import_csv,
+)
+from whereabouts.evaluation.engine import (
+    RunConfig,
+    code_identity,
+    compare_runs,
+    load_run,
+    metrics,
+    score_case,
+)
+from whereabouts.evaluation.reference import (
+    ReferenceFilters,
+    lookup_reference,
+    score_reference_pairs,
+)
 from whereabouts.evaluation.versions import (
     AlgorithmVersion,
     load_versions,
@@ -68,14 +86,246 @@ def result_frame(run: dict) -> pd.DataFrame:
                 "matched_address": row["selected"]["address"]
                 if row["selected"]
                 else "",
+                "matched_similarity": row.get(
+                    "matched_similarity",
+                    row["selected"]["score"] if row["selected"] else None,
+                ),
                 "correct_address": " | ".join(
                     match["address"] or match["reference_id"] or match["locality"]
                     for match in row["case"]["acceptable"]
+                ),
+                "correct_similarity": row.get(
+                    "correct_similarity",
+                    row["candidates"][row["acceptable_rank"] - 1]["score"]
+                    if row["acceptable_rank"] is not None
+                    else None,
                 ),
             }
             for row in run["rows"]
         ]
     )
+
+
+def reviewed_run(run: dict, proposals: dict[str, dict]) -> dict:
+    rows = [
+        {
+            **row,
+            **score_case(
+                EvaluationCase.from_dict(proposals[row["case"]["case_id"]]),
+                row["candidates"],
+                run["config"]["threshold"],
+            ),
+        }
+        if row["case"]["case_id"] in proposals
+        else dict(row)
+        for row in run["rows"]
+    ]
+    return {**run, "rows": rows, "metrics": metrics(rows)}
+
+
+@st.cache_data(show_spinner=False)
+def cached_reference_hash(identity: tuple[str, int, int, int, int]) -> str:
+    return file_hash(Path(identity[0]))
+
+
+def run_reference(run: dict, models: dict[str, Path]) -> Path:
+    snapshot = run.get("database", {})
+    if not snapshot.get("path") or not snapshot.get("sha256"):
+        raise ValueError("Saved run lacks reference snapshot metadata")
+    expected = Path(snapshot["path"]).resolve()
+    database_id = next(
+        (key for key, path in models.items() if path.resolve() == expected), None
+    )
+    reference = resolve_reference(database_id, models)
+    if cached_reference_hash(reference_identity(reference)) != snapshot["sha256"]:
+        raise ValueError("Reference snapshot differs from the saved run")
+    return reference
+
+
+@st.cache_data(show_spinner=False)
+def cached_pair_scores(
+    identity: tuple[str, int, int, int, int],
+    how: str,
+    source_hash: str,
+    pairs: tuple[tuple[str, str | None, str | None], ...],
+) -> list[float | None]:
+    logger.debug("Scoring %s pairs with source fingerprint %s", how, source_hash)
+    return score_reference_pairs(
+        Path(identity[0]),
+        how,
+        [
+            (address, AcceptableMatch(address=label, reference_id=reference_id))
+            for address, label, reference_id in pairs
+        ],
+    )
+
+
+def add_pair_similarities(run: dict, reference: Path) -> dict:
+    if run["config"].get("pipeline"):
+        raise ValueError("Pair similarity diagnostics do not support custom pipelines")
+    pairs = []
+    positions = []
+    for row in run["rows"]:
+        address = row["case"]["input_address"]
+        expected_positions = []
+        for match in row["case"]["acceptable"]:
+            if match["address"] or match["reference_id"]:
+                expected_positions.append(len(pairs))
+                pairs.append((address, match["address"], match["reference_id"]))
+        selected = row["selected"]
+        matched_position = None
+        if selected is not None:
+            matched_position = len(pairs)
+            pairs.append((address, selected["address"], selected["reference_id"]))
+        positions.append((expected_positions, matched_position))
+    identity = reference_identity(reference)
+    scores = cached_pair_scores(
+        identity, run["config"]["how"], code_identity()["package_sha256"], tuple(pairs)
+    )
+    if reference_identity(reference) != identity:
+        raise ValueError("Reference snapshot changed while scoring pairs")
+    rows = []
+    for row, (expected_positions, matched_position) in zip(
+        run["rows"], positions, strict=True
+    ):
+        expected_scores = [
+            scores[index] for index in expected_positions if scores[index] is not None
+        ]
+        rows.append(
+            {
+                **row,
+                "correct_similarity": max(expected_scores) if expected_scores else None,
+                "matched_similarity": scores[matched_position]
+                if matched_position is not None
+                else None,
+            }
+        )
+    return {**run, "rows": rows}
+
+
+def save_correct_match(run: dict, row: dict, match: dict) -> None:
+    case = EvaluationCase.from_dict(row["case"])
+    if pd.isna(match["addr"]) or not str(match["addr"]).strip():
+        raise ValueError("The selected reference has no matching address label")
+    acceptable = AcceptableMatch(
+        address=str(match["addr"]),
+        locality=str(match["suburb"]) if case.precision == "locality" else None,
+        postcode=str(match["postcode"])
+        if case.precision == "locality" and pd.notna(match["postcode"])
+        else None,
+    )
+    proposal = replace(
+        case,
+        acceptable=[acceptable],
+        label_status="needs_review",
+        evidence="",
+        expect_abstention=False,
+    )
+    ReviewStore(RUNS / "reviews.sqlite3").save(run["dataset"]["sha256"], proposal)
+
+
+def dismiss_correct_match_dialog() -> None:
+    st.session_state.pop("correct_match_target", None)
+
+
+@st.dialog(
+    "Select the correct match", width="large", on_dismiss=dismiss_correct_match_dialog
+)
+def correct_match_dialog(run: dict, row: dict, models: dict[str, Path]) -> None:
+    case_id = row["case"]["case_id"]
+    key = f"correct-match-{run['run_id']}-{case_id}"
+    st.write(f"Input address: {row['case']['input_address']}")
+    st.caption(
+        "Choose an expected label, not a replacement prediction. "
+        "The proposal remains unverified and does not modify the CSV or original run."
+    )
+    try:
+        reference = run_reference(run, models)
+        identity = reference_identity(reference)
+        with st.form(f"{key}-filters"):
+            left, right = st.columns(2)
+            suburb = left.text_input("Filter suburb (exact)")
+            postcode = right.text_input("Filter postcode (exact)")
+            state = left.text_input("Filter state (exact)")
+            substring = right.text_input("Address contains")
+            search = st.form_submit_button("Find addresses")
+        if search:
+            st.session_state.pop(key, None)
+            filters = ReferenceFilters(
+                suburb=suburb,
+                postcode=postcode,
+                state=state,
+                address_substring=substring,
+            )
+            result = lookup_reference(reference, filters)
+            st.session_state[key] = {
+                "identity": identity,
+                "filters": filters,
+                "page": 0,
+                "result": result,
+            }
+        saved = st.session_state.get(key)
+        if not saved:
+            return
+        if saved["identity"] != identity:
+            st.session_state.pop(key, None)
+            raise ValueError("Reference snapshot changed; search again")
+        result, page = saved["result"], saved["page"]
+        st.caption(
+            f"{result.total} matching addresses. All nonempty filters are combined with AND."
+        )
+        if not result.total:
+            st.info("No reference addresses agree with these filters.")
+            return
+        previous, following = st.columns(2)
+        back = previous.button("Previous address page", disabled=page == 0)
+        forward = following.button(
+            "Next address page", disabled=(page + 1) * 100 >= result.total
+        )
+        if back or forward:
+            page += 1 if forward else -1
+            result = lookup_reference(reference, saved["filters"], page=page)
+            saved.update({"page": page, "result": result})
+        records = {
+            str(record["reference_id"]): record
+            for record in result.rows.to_dict("records")
+        }
+        st.dataframe(result.rows, hide_index=True, width="stretch")
+        search_id = hashlib.sha256(
+            repr((identity, saved["filters"], page)).encode()
+        ).hexdigest()
+        selected = st.selectbox(
+            "Correct reference address",
+            [None, *records],
+            format_func=lambda value: (
+                f"{records[value]['address']} (ID {value})"
+                if value
+                else "Select an address"
+            ),
+            key=f"{key}-selection-{search_id}",
+        )
+        if (
+            st.button("Save correct match", disabled=selected is None)
+            and selected is not None
+        ):
+            if (
+                run_reference(run, approved_reference_databases()) != reference
+                or reference_identity(reference) != identity
+            ):
+                raise ValueError("Reference snapshot changed; search again")
+            save_correct_match(run, row, records[selected])
+            st.session_state.pop(key, None)
+            dismiss_correct_match_dialog()
+            st.rerun()
+    except (
+        ValueError,
+        OSError,
+        KeyError,
+        TypeError,
+        duckdb.Error,
+        sqlite3.Error,
+    ) as exc:
+        show_error(exc)
 
 
 def error_counts(run: dict, annotations: dict[str, str]) -> Counter[str]:
@@ -251,6 +501,7 @@ def main() -> None:
     )
     RUNS.mkdir(parents=True, exist_ok=True)
     store = ErrorAnnotations(RUNS / "errors.sqlite3")
+    reviews = ReviewStore(RUNS / "reviews.sqlite3")
     registry = RUNS / "versions.json"
     try:
         versions = load_versions(registry)
@@ -384,7 +635,20 @@ def main() -> None:
         active = st.session_state.get("active_run")
         if active:
             try:
-                run = load_run(Path(active))
+                original_run = load_run(Path(active))
+                dataset_hash = original_run.get("dataset", {}).get("sha256")
+                proposals = reviews.latest(dataset_hash) if dataset_hash else {}
+                run = reviewed_run(original_run, proposals)
+                try:
+                    reference = run_reference(run, models)
+                    with st.spinner("Scoring input/reference pairs..."):
+                        run = add_pair_similarities(run, reference)
+                except (ValueError, OSError, duckdb.Error) as exc:
+                    show_error(exc)
+                    st.info(
+                        "Pair diagnostics are unavailable. Any displayed scores come from retained "
+                        "run candidates; blank scores are unavailable, not zero."
+                    )
                 annotations = store.latest(run["run_id"])
                 st.session_state["displayed_run"] = run
                 st.subheader(run.get("experiment", run["run_id"]))
@@ -414,6 +678,13 @@ def main() -> None:
                     f"{run['timing'].get('wall_seconds', 0):.3f} s."
                 )
                 frame = result_frame(run)
+                st.caption(
+                    "Pair similarities use the current implementation of this run's algorithm, without candidate "
+                    "retrieval or acceptance filters. Historical implementation scores remain in the original "
+                    "run evidence. Correct similarity is the maximum across acceptable reference labels; "
+                    "blank means no resolvable reference pair (including locality-only labels or no prediction). "
+                    "Saved label proposals update agreement here, not the original run or comparison evidence."
+                )
 
                 def shade(row: pd.Series) -> list[str]:
                     color = (
@@ -434,6 +705,15 @@ def main() -> None:
                     row = run["rows"][index]
                     case_id = row["case"]["case_id"]
                     st.caption(f"Selected input: {row['case']['input_address']}")
+                    if st.button(
+                        "Choose a different correct match",
+                        key=f"choose-correct-{run['run_id']}-{case_id}",
+                        disabled=not dataset_hash,
+                    ):
+                        st.session_state["correct_match_target"] = (
+                            run["run_id"],
+                            index,
+                        )
                     if not row["agreement"]:
                         with st.form(f"annotation-{run['run_id']}-{case_id}"):
                             error_type = st.text_input(
@@ -447,9 +727,18 @@ def main() -> None:
                             st.rerun()
                     else:
                         st.info("This row agrees with its supplied label.")
+                target = st.session_state.get("correct_match_target")
+                if target:
+                    if target[0] == run["run_id"]:
+                        correct_match_dialog(run, run["rows"][target[1]], models)
+                    else:
+                        dismiss_correct_match_dialog()
                 export = {
                     "schema_version": 1,
-                    "run": run,
+                    "run": original_run,
+                    "label_proposals": proposals,
+                    "reviewed_rows": run["rows"],
+                    "reviewed_metrics": run["metrics"],
                     "error_annotations": annotations,
                 }
                 st.download_button(

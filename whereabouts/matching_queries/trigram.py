@@ -12,7 +12,19 @@ _ALPHABET = (
 )
 
 
-def create_matching_query(con: DuckDBPyConnection, top_n: int = 1) -> QueryPipeline:
+def create_matching_query(
+    con: DuckDBPyConnection, top_n: int = 1, *, pair_scoring: bool = False
+) -> QueryPipeline:
+    candidates = candidate_steps(
+        "input_trigramphrases",
+        "trigramphrase",
+        "remote.trigramphraseinverted3",
+        10000,
+        "ngram_jaccard",
+        candidate_table="evaluation_pairs" if pair_scoring else "input_proposed_match",
+    )
+    if pair_scoring:
+        return QueryPipeline(con, [*input_steps(_ALPHABET, "[0-9]+"), candidates[4]])
     trigrams = query_step(
         query_template="""
             SELECT t1.address_id, t1.row_num, t1.token,
@@ -44,13 +56,7 @@ def create_matching_query(con: DuckDBPyConnection, top_n: int = 1) -> QueryPipel
             *token_steps(_ALPHABET),
             trigrams,
             phrases,
-            *candidate_steps(
-                "input_trigramphrases",
-                "trigramphrase",
-                "remote.trigramphraseinverted3",
-                10000,
-                "ngram_jaccard",
-            ),
+            *candidates,
             result_step(top_n),
         ],
     )

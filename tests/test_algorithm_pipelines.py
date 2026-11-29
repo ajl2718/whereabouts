@@ -16,6 +16,7 @@ from whereabouts.LoadAddresses import LoadAddresses
 from whereabouts.QueryPipeline import QueryPipeline
 from whereabouts.evaluation.dataset import AcceptableMatch, EvaluationCase
 from whereabouts.evaluation.engine import CandidateRunner, RunConfig
+from whereabouts.evaluation.reference import score_reference_pairs
 from whereabouts.matching_queries.addrtext_with_detail import (
     build_address_detail_pipeline,
 )
@@ -75,6 +76,48 @@ def reference_database(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         lambda con: con.execute("CREATE MACRO unaccent(value) AS strip_accents(value)"),
     )
     return tmp_path
+
+
+@pytest.mark.parametrize("how", ["standard", "skipphrase", "trigram"])
+def test_pair_scores_reuse_algorithm_scoring_without_retrieval_filters(
+    reference_database: Path, monkeypatch: pytest.MonkeyPatch, how: str
+) -> None:
+    from whereabouts.evaluation import reference
+
+    monkeypatch.setattr(
+        reference,
+        "load_libraries",
+        lambda con: con.execute("CREATE MACRO unaccent(value) AS strip_accents(value)"),
+    )
+    address = "115 Sydney Rd Brunswick"
+    runner = CandidateRunner(RunConfig("sample", how=how))
+    try:
+        candidates = runner.retrieve([EvaluationCase("one", address, [])])[0]
+    finally:
+        runner.close()
+    assert candidates
+    pairs = [
+        (address, AcceptableMatch(reference_id=match["reference_id"]))
+        for match in candidates
+    ]
+    pairs.extend(
+        [
+            ("999 UNKNOWN", AcceptableMatch(reference_id="1")),
+            (address, AcceptableMatch(address="NOT IN THE REFERENCE")),
+            (address, AcceptableMatch(reference_id="1", address="MISLEADING LABEL")),
+            (address, AcceptableMatch(address="115 SYDNEY RD BRUNSWICK VIC 3056")),
+        ]
+    )
+    scores = score_reference_pairs(reference_database / "models/sample.db", how, pairs)
+    assert scores[: len(candidates)] == pytest.approx(
+        [match["score"] for match in candidates]
+    )
+    assert scores[-4] == 0.0
+    assert scores[-3] is None
+    reference_score = next(
+        match["score"] for match in candidates if match["reference_id"] == "1"
+    )
+    assert scores[-2:] == pytest.approx([reference_score, reference_score])
 
 
 @pytest.mark.parametrize(

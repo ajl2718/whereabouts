@@ -88,6 +88,12 @@ falling through to standard. Skipphrase and trigram support `top_n`; standard
 retains its existing top-one behavior. The evaluator exports candidates before
 the final selection and applies its own acceptance threshold.
 
+`create_pair_scoring_pipeline` reuses each algorithm's input preparation and raw
+candidate scorer for explicit pairs in `evaluation_pairs` (`address_id1`,
+`address_id2`). It skips inverted-index retrieval, numeric eligibility filters,
+ranking, and thresholds, so the evaluation app can score expected labels even
+when they are not retained candidates.
+
 Database-building pipelines live in `database.py`, `phrases.py`, and
 `addrtext_with_detail.py`. `AddressLoader` and `LoadAddresses` share these
 implementations. `GNAFLoader` retains its legacy address-table columns and

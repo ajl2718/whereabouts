@@ -19,12 +19,26 @@ def create_matching_pipeline(
     raise ValueError(f"Invalid geocoding algorithm: {how}")
 
 
+def create_pair_scoring_pipeline(
+    con: DuckDBPyConnection, how: str = "standard"
+) -> QueryPipeline:
+    """Score explicit reference pairs without retrieval, ranking, or acceptance filters."""
+    if how == "standard":
+        return create_matching_query(con, pair_scoring=True)
+    if how == "skipphrase":
+        return create_skipphrase_query(con, pair_scoring=True)
+    if how == "trigram":
+        return create_trigram_query(con, pair_scoring=True)
+    raise ValueError(f"Invalid geocoding algorithm: {how}")
+
+
 __all__ = [
     "create_matching_query",
     "register_functions",
     "load_libraries",
     "build_address_detail_pipeline",
     "create_matching_pipeline",
+    "create_pair_scoring_pipeline",
     "create_skipphrase_query",
     "create_trigram_query",
 ]

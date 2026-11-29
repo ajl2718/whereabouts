@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import asdict, replace
+from datetime import datetime, timezone
 import http.client
 import json
 from pathlib import Path
@@ -289,6 +290,8 @@ def test_run_records_provenance_and_warmup_batches(
         source, RunConfig("test", top_k=2, batch_size=1), tmp_path / "runs"
     )
     run = engine.load_run(path)
+    timestamp = datetime.fromisoformat(run["started_at"]).astimezone(timezone.utc)
+    assert path.name == f"{timestamp:%Y%m%dT%H%M%S.%fZ}_{run['run_id']}.json"
     assert run["dataset"]["sha256"] == file_hash(source)
     assert run["database"]["sha256"] == file_hash(database)
     assert run["code"] == identity and run["query_sha256"]
@@ -313,6 +316,14 @@ def test_run_records_provenance_and_warmup_batches(
     with pytest.raises(ValueError, match="changed during evaluation"):
         engine.run_evaluation(source, RunConfig("test"), tmp_path / "runs")
     assert set((tmp_path / "runs").glob("*.json")) == saved_paths
+
+
+def test_run_filenames_use_utc_start_time_and_preserve_legacy_names() -> None:
+    run = {"run_id": "a" * 32, "started_at": "2026-11-29T14:10:26.123456+11:00"}
+    assert engine.run_filename(run) == f"20261129T031026.123456Z_{'a' * 32}.json"
+    assert engine.run_filename({"run_id": run["run_id"]}) == f"{run['run_id']}.json"
+    with pytest.raises(ValueError, match="timezone"):
+        engine.run_filename({**run, "started_at": "2026-11-29T14:10:26"})
 
 
 def test_reviews_are_append_only_and_exports_do_not_mutate_runs_or_source(
@@ -371,8 +382,10 @@ def test_cli_import_and_compare(
     assert failure.value.code == 1
 
 
+@pytest.mark.parametrize("timestamped", [False, True])
 def test_local_ui_reviews_escape_data_and_reject_cross_origin_writes(
     tmp_path: Path,
+    timestamped: bool,
 ) -> None:
     case = gold(input_address="<script>alert(1)</script>")
     run = saved_run([score_case(case, [candidate()], 0.5)])
@@ -382,7 +395,9 @@ def test_local_ui_reviews_escape_data_and_reject_cross_origin_writes(
     database = tmp_path / "reference.db"
     database.write_bytes(b"new snapshot")
     run["database"].update({"path": str(database)})
-    path = tmp_path / (run["run_id"] + ".json")
+    if timestamped:
+        run["started_at"] = "2026-11-29T03:10:26.123456+00:00"
+    path = tmp_path / engine.run_filename(run)
     write_json(path, run)
     original_hash = file_hash(path)
     server = create_server(tmp_path, 0)
@@ -397,6 +412,12 @@ def test_local_ui_reviews_escape_data_and_reject_cross_origin_writes(
         assert response.status == 200 and policy is not None
         assert "frame-ancestors 'none'" in policy
         assert "<script>alert(1)</script>" not in page and ".textContent" in page
+        connection.request("GET", "/api/runs")
+        response = connection.getresponse()
+        assert response.status == 200
+        assert [listed["run_id"] for listed in json.loads(response.read())] == [
+            run["run_id"]
+        ]
         token_match = re.search(r'const token = "([a-f0-9]+)"', page)
         assert token_match is not None
         payload = {

@@ -32,6 +32,7 @@ dataset = json.loads(pathlib.Path(request["dataset"]).read_text())
 revision = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
 run = {
     "schema_version": 1, "run_id": run_id,
+    "started_at": "2026-11-29T03:10:26.123456+00:00",
     "dataset": {"sha256": request["dataset_sha256"]},
     "database": {"sha256": request["reference_sha256"]},
     "config": request["config"],
@@ -113,6 +114,8 @@ def test_pinned_revisions_execute_independently_and_reject_dirty_worktrees(
         "BASELINE",
         "CHALLENGER",
     ]
+    for path in paths:
+        assert path.name == f"20261129T031026.123456Z_{load_run(path)['run_id']}.json"
     assert command(["git", "rev-parse", "HEAD"], root) == challenger.commit
     assert not command(["git", "status", "--porcelain"], root)
     assert reference.read_bytes() == b"snapshot"

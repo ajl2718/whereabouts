@@ -48,11 +48,26 @@ uv run --extra evaluation streamlit run whereabouts/evaluation/streamlit_app.py 
   unchanged. JSON exports contain original evidence plus proposals and reviewed results;
   CSV exports contain the displayed labels and similarities. Use `evaluate export-reviewed`
   to produce a new dataset version for subsequent evaluations.
-* **Error tagging:** Click any incorrect row to add a free-text error type (empty text clears it). Tags are stored as run-specific, append-only records in `evaluation_runs/errors.sqlite3` and never modify the CSV or run evidence.
-* **Saving & archiving:** Runs save automatically and can be reopened without re-executing, or exported as JSON/CSV. A downloaded JSON alone isn't executable—keep the local run directory, source snapshots, lockfiles, and reference DB snapshots for reproducibility.
+* **Error tagging:** Click any incorrect row and select a previously entered error
+  type or type a new one in the searchable **Error type** dropdown. Choices include
+  nonempty types entered across all runs, even if their original annotation was later
+  cleared. Select **Unclassified (clear error type)** to clear the row's classification.
+  Tags are stored as run-specific, append-only records in `evaluation_runs/errors.sqlite3`
+  and never modify the CSV or run evidence.
+* **Saving & archiving:** Runs save automatically and can be reopened without re-executing,
+  or exported as JSON/CSV. New filenames contain the run's UTC start datetime and full
+  unique run ID, for example `20261129T031026.123456Z_<run_id>.json`; downloads use the
+  same naming convention. The UTC timestamp includes microseconds; the UUID remains
+  the unique identifier used by annotations and APIs. Older UUID-only filenames remain
+  loadable without renaming, and legacy runs without a start datetime keep those names.
+  A downloaded JSON alone isn't executable—keep the local run directory, source snapshots,
+  lockfiles, and reference DB snapshots for reproducibility.
 * **Comparing runs:** Requires identical datasets and reference snapshots. Measured geocoding time excludes setup, warm-up, and scoring; wall time includes worktree prep, env startup, and first-run installs. Compare speed only on the same machine with matching settings.
 * **Reference lookup:** Independently select an approved reference DB from the dropdown.
-  Filter by street-number token, `LOT` number, street-name phrase, and/or exact suburb.
+  Filter by street-number token, street-name phrase, exact suburb, and/or **Address contains**.
+  The substring field replaces the lot-number box and matches literal text anywhere
+  in `addr` (or the address label in legacy databases), including at the beginning or
+  end and inside a token. No wildcards or regular expressions are required.
   All nonempty filters are combined with AND; matching ignores case and whitespace.
   At least one filter is required. Results include reference IDs, labels, suburb and
   available location metadata, with a total count and pages of 100 (no truncated result set).

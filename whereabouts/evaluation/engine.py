@@ -346,6 +346,31 @@ def metrics(rows: list[dict]) -> dict:
     return result
 
 
+def run_filename(run: dict) -> str:
+    run_id = run["run_id"]
+    if not isinstance(run_id, str) or not re.fullmatch(r"[a-f0-9]{32}", run_id):
+        raise ValueError("Invalid run ID")
+    started_at = run.get("started_at")
+    if started_at is None:
+        return f"{run_id}.json"
+    if not isinstance(started_at, str):
+        raise ValueError("Run start time must be an ISO datetime")
+    started = datetime.fromisoformat(started_at)
+    if started.tzinfo is None:
+        raise ValueError("Run start time must include a timezone")
+    timestamp = started.astimezone(timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ")
+    return f"{timestamp}_{run_id}.json"
+
+
+def saved_run_paths(runs_dir: Path) -> list[Path]:
+    return sorted(
+        path
+        for path in runs_dir.glob("*.json")
+        if path.is_file()
+        and re.fullmatch(r"(?:\d{8}T\d{6}\.\d{6}Z_)?[a-f0-9]{32}\.json", path.name)
+    )
+
+
 def run_evaluation(dataset_path: Path, config: RunConfig, output_dir: Path) -> Path:
     dataset_bytes = dataset_path.read_bytes()
     dataset = EvaluationDataset.from_dict(json.loads(dataset_bytes))
@@ -432,7 +457,7 @@ def run_evaluation(dataset_path: Path, config: RunConfig, output_dir: Path) -> P
         "metrics": metrics(rows),
         "rows": rows,
     }
-    destination = output_dir / f"{run_id}.json"
+    destination = output_dir / run_filename(run)
     write_json(destination, run)
     return destination
 

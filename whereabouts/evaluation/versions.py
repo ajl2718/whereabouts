@@ -13,7 +13,7 @@ from time import perf_counter
 from uuid import uuid4
 
 from .dataset import file_hash, write_json
-from .engine import RunConfig, code_identity, load_run
+from .engine import RunConfig, code_identity, load_run, run_filename
 
 PROTOCOL_VERSION = 1
 
@@ -217,6 +217,6 @@ def run_version(
             "protocol_version": PROTOCOL_VERSION,
         }
         run["timing"]["wall_seconds"] = perf_counter() - started
-        destination = runs_dir / f"{run['run_id']}.json"
+        destination = runs_dir / run_filename(run)
         write_json(destination, run)
         return destination

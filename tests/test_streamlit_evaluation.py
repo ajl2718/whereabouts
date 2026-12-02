@@ -18,7 +18,7 @@ from whereabouts.evaluation.dataset import (
     file_hash,
     write_json,
 )
-from whereabouts.evaluation.engine import RunConfig, score_case
+from whereabouts.evaluation.engine import RunConfig, run_filename, score_case
 
 
 def example_run() -> dict:
@@ -62,6 +62,8 @@ def test_annotations_are_run_specific_and_clearable(tmp_path: Path) -> None:
     }
     store.save(run["run_id"], "1", "")
     assert app.error_counts(run, store.latest(run["run_id"])) == {"Unclassified": 2}
+    store.save("other run", "2", "Different error")
+    assert store.error_types() == ["Different error", "Wrong house number"]
     frame = app.result_frame(run)
     assert list(frame.columns) == [
         "input_address",
@@ -90,6 +92,9 @@ def test_streamlit_loads_results_metrics_error_breakdown_and_selection(
     write_json(path, run)
     app.ErrorAnnotations(tmp_path / "errors.sqlite3").save(
         run["run_id"], "1", "Wrong number"
+    )
+    app.ErrorAnnotations(tmp_path / "errors.sqlite3").save(
+        "other run", "old-case", "Wrong street"
     )
     test = AppTest.from_string(
         "from whereabouts.evaluation.streamlit_app import main\nmain()"
@@ -122,11 +127,12 @@ def test_streamlit_loads_results_metrics_error_breakdown_and_selection(
     }
     test.run()
     assert not test.exception
-    field = next(
-        element
-        for element in test.text_input
-        if element.label == "Error type (free text)"
-    )
+    field = next(element for element in test.selectbox if element.label == "Error type")
+    assert field.options == [
+        "Unclassified (clear error type)",
+        "Wrong number",
+        "Wrong street",
+    ]
     field.set_value("Wrong street")
     next(button for button in test.button if button.label == "Save error type").click()
     test.run()
@@ -135,6 +141,43 @@ def test_streamlit_loads_results_metrics_error_breakdown_and_selection(
         app.ErrorAnnotations(tmp_path / "errors.sqlite3").latest(run["run_id"])["1"]
         == "Wrong street"
     )
+    store = app.ErrorAnnotations(tmp_path / "errors.sqlite3")
+    next(field for field in test.selectbox if field.label == "Error type").set_value("")
+    next(button for button in test.button if button.label == "Save error type").click()
+    test.run()
+    assert not test.exception
+    assert store.latest(run["run_id"])["1"] == ""
+    assert "Wrong street" in store.error_types()
+
+
+def test_saved_run_selector_loads_timestamped_and_legacy_runs(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(app, "RUNS", tmp_path)
+    legacy = example_run()
+    write_json(tmp_path / f"{legacy['run_id']}.json", legacy)
+    recent = {
+        **example_run(),
+        "run_id": "b" * 32,
+        "started_at": "2026-11-29T14:10:26.123456+11:00",
+    }
+    path = tmp_path / run_filename(recent)
+    write_json(path, recent)
+    write_json(tmp_path / "comparison.json", {"not": "a run"})
+    test = AppTest.from_string(
+        "from whereabouts.evaluation.streamlit_app import main\nmain()"
+    ).run()
+    selector = next(
+        field for field in test.selectbox if field.label == "Open a saved run"
+    )
+    assert selector.options == ["Select a saved run", path.stem, legacy["run_id"]]
+    selector.set_value(path)
+    test.run()
+    next(button for button in test.button if button.label == "Load saved run").click()
+    test.run()
+    assert not test.exception
+    assert test.session_state["displayed_run"]["run_id"] == recent["run_id"]
 
 
 def test_match_button_imports_csv_runs_selected_configuration_and_saves_results(
@@ -273,9 +316,11 @@ def test_correct_match_dialog_filters_selects_and_persists_a_label_proposal(
         ("Filter state (exact)", "vic"),
         ("Address contains", "wrong"),
     ):
-        next(field for field in test.text_input if field.label == label).set_value(
-            value
-        )
+        next(
+            field
+            for field in test.text_input
+            if field.label == label and field.proto.form_id.startswith("correct-match-")
+        ).set_value(value)
     next(button for button in test.button if button.label == "Find addresses").click()
     test.run()
     assert not test.exception
@@ -414,9 +459,11 @@ def test_pair_similarity_columns_score_expected_and_predicted_references(
     assert run["rows"][0] == before
 
 
+@pytest.mark.parametrize("substring", ["lot", "TEST", "st"])
 def test_reference_lookup_tab_works_without_an_evaluation_and_reports_invalid_filters(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    substring: str,
 ) -> None:
     monkeypatch.setattr(app, "RUNS", tmp_path / "runs")
     monkeypatch.setattr(app, "ROOT", tmp_path)
@@ -432,8 +479,9 @@ def test_reference_lookup_tab_works_without_an_evaluation_and_reports_invalid_fi
         "from whereabouts.evaluation.streamlit_app import main\nmain()"
     ).run()
     next(
-        field for field in test.text_input if field.label == "Lot number (after LOT)"
-    ).set_value("15")
+        field for field in test.text_input if field.label == "Address contains"
+    ).set_value(substring)
+    assert not any("Lot number" in field.label for field in test.text_input)
     next(
         field for field in test.text_input if field.label == "Suburb (exact)"
     ).set_value("brunswick")
@@ -458,7 +506,7 @@ def test_reference_lookup_tab_works_without_an_evaluation_and_reports_invalid_fi
     test.run()
     assert test.dataframe[0].value["reference_id"].tolist() == list(range(1, 101))
     for field in test.text_input:
-        if field.label in ("Lot number (after LOT)", "Suburb (exact)"):
+        if field.label in ("Address contains", "Suburb (exact)"):
             field.set_value("")
     next(
         button for button in test.button if button.label == "Search reference database"
@@ -547,7 +595,7 @@ def test_cached_lookup_rejects_stale_database_selections(
         "from whereabouts.evaluation.streamlit_app import main\nmain()"
     ).run()
     next(
-        field for field in test.text_input if field.label == "Lot number (after LOT)"
+        field for field in test.text_input if field.label == "Address contains"
     ).set_value("15")
     next(
         button for button in test.button if button.label == "Search reference database"

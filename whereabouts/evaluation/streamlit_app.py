@@ -8,7 +8,6 @@ import hashlib
 import json
 import logging
 from pathlib import Path
-import re
 import sqlite3
 
 import duckdb
@@ -28,6 +27,8 @@ from whereabouts.evaluation.engine import (
     compare_runs,
     load_run,
     metrics,
+    run_filename,
+    saved_run_paths,
     score_case,
 )
 from whereabouts.evaluation.reference import (
@@ -76,6 +77,15 @@ class ErrorAnnotations:
                 (run_id,),
             ).fetchall()
         return dict(rows)
+
+    def error_types(self) -> list[str]:
+        with sqlite3.connect(self.path) as con:
+            rows = con.execute("""
+                SELECT DISTINCT trim(error_type) AS error_type
+                FROM errors WHERE trim(error_type) != ''
+                ORDER BY error_type COLLATE NOCASE, error_type
+            """).fetchall()
+        return [row[0] for row in rows]
 
 
 def result_frame(run: dict) -> pd.DataFrame:
@@ -409,7 +419,8 @@ def reference_lookup_tab(models: dict[str, Path]) -> None:
     st.subheader("Reference address lookup")
     st.caption(
         "Street number and street name search whole tokens/phrases in the address label; "
-        "lot number searches LOT followed by that number. Suburb is an exact, case-insensitive filter. "
+        "Address contains searches literal substrings anywhere in the address, including its beginning or end. "
+        "Suburb is an exact, case-insensitive filter. "
         "All supplied filters must match."
     )
     st.warning(
@@ -423,7 +434,7 @@ def reference_lookup_tab(models: dict[str, Path]) -> None:
     with st.form("reference-lookup"):
         left, right = st.columns(2)
         street_number = left.text_input("Street number (label token)")
-        lot_number = right.text_input("Lot number (after LOT)")
+        address_substring = right.text_input("Address contains")
         street_name = left.text_input("Street name (label phrase)")
         suburb = right.text_input("Suburb (exact)")
         search = st.form_submit_button("Search reference database")
@@ -432,7 +443,12 @@ def reference_lookup_tab(models: dict[str, Path]) -> None:
         try:
             reference = resolve_reference(database_id, models)
             identity = reference_identity(reference)
-            filters = ReferenceFilters(street_number, lot_number, street_name, suburb)
+            filters = ReferenceFilters(
+                street_number=street_number,
+                street_name=street_name,
+                suburb=suburb,
+                address_substring=address_substring,
+            )
             with st.spinner("Searching reference address labels..."):
                 result = lookup_reference(reference, filters)
             st.session_state["reference_lookup"] = {
@@ -624,11 +640,7 @@ def main() -> None:
             ) as exc:
                 show_error(exc)
 
-        paths = sorted(
-            path
-            for path in RUNS.glob("*.json")
-            if re.fullmatch(r"[a-f0-9]{32}", path.stem)
-        )
+        paths = saved_run_paths(RUNS)
         saved = choose_run("Open a saved run", paths, "open-run")
         if st.button("Load saved run", disabled=saved is None) and saved is not None:
             st.session_state["active_run"] = str(saved)
@@ -716,10 +728,16 @@ def main() -> None:
                         )
                     if not row["agreement"]:
                         with st.form(f"annotation-{run['run_id']}-{case_id}"):
-                            error_type = st.text_input(
-                                "Error type (free text)",
-                                value=annotations.get(case_id, ""),
-                                help="Leave empty to clear the classification.",
+                            error_types = ["", *store.error_types()]
+                            error_type = st.selectbox(
+                                "Error type",
+                                error_types,
+                                index=error_types.index(annotations.get(case_id, "")),
+                                format_func=lambda value: (
+                                    value or "Unclassified (clear error type)"
+                                ),
+                                accept_new_options=True,
+                                help="Select a previous type or enter a new one. Select Unclassified to clear it.",
                             )
                             annotate = st.form_submit_button("Save error type")
                         if annotate:
@@ -741,10 +759,11 @@ def main() -> None:
                     "reviewed_metrics": run["metrics"],
                     "error_annotations": annotations,
                 }
+                export_stem = Path(run_filename(original_run)).stem
                 st.download_button(
                     "Save results (JSON)",
                     json.dumps(export, indent=2, allow_nan=False),
-                    file_name=f"{run['run_id']}.json",
+                    file_name=f"{export_stem}.json",
                     mime="application/json",
                 )
                 csv_frame = frame.assign(
@@ -757,7 +776,7 @@ def main() -> None:
                 st.download_button(
                     "Save results (CSV)",
                     csv_frame.to_csv(index=False),
-                    file_name=f"{run['run_id']}.csv",
+                    file_name=f"{export_stem}.csv",
                     mime="text/csv",
                 )
                 st.caption(

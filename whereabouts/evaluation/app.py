@@ -13,7 +13,7 @@ from urllib.parse import parse_qs, urlparse
 import duckdb
 
 from .dataset import EvaluationCase, ReviewStore, file_hash
-from .engine import RunConfig, compare_runs, load_run, run_evaluation
+from .engine import RunConfig, compare_runs, load_run, run_evaluation, saved_run_paths
 
 logger = logging.getLogger(__name__)
 
@@ -33,7 +33,16 @@ def create_server(runs_dir: Path, port: int = 8765) -> ThreadingHTTPServer:
     def read_run(run_id: str) -> dict:
         if not re.fullmatch(r"[a-f0-9]{32}", run_id):
             raise ValueError("Invalid run ID")
-        return load_run(runs_dir / f"{run_id}.json")
+        paths = [
+            path
+            for path in saved_run_paths(runs_dir)
+            if path.stem.rsplit("_", 1)[-1] == run_id
+        ]
+        if not paths:
+            raise ValueError("Unknown run ID")
+        if len(paths) != 1:
+            raise ValueError("Multiple saved runs share this run ID")
+        return load_run(paths[0])
 
     class Handler(BaseHTTPRequestHandler):
         def reply(
@@ -91,11 +100,7 @@ def create_server(runs_dir: Path, port: int = 8765) -> ThreadingHTTPServer:
                         HTTPStatus.OK, template.replace("__TOKEN__", token), html=True
                     )
                 elif url.path == "/api/runs":
-                    runs = [
-                        read_run(path.stem)
-                        for path in sorted(runs_dir.glob("*.json"))
-                        if re.fullmatch(r"[a-f0-9]{32}", path.stem)
-                    ]
+                    runs = [load_run(path) for path in saved_run_paths(runs_dir)]
                     self.reply(
                         HTTPStatus.OK,
                         [

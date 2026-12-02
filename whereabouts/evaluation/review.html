@@ -111,7 +111,8 @@ async function action(button, callback) {
     finally { button.disabled = false; }
 }
 function runLabel(run) {
-    return `${run.run_id.slice(0, 8)} | ${run.config.pipeline || run.config.how} @ ${run.config.threshold} | ` +
+    return `${run.started_at || "Unknown start time"} | ${run.run_id.slice(0, 8)} | ` +
+        `${run.config.pipeline || run.config.how} @ ${run.config.threshold} | ` +
         `${run.dataset.name} v${run.dataset.version} (${run.dataset.split})`;
 }
 async function refresh(challengerId) {

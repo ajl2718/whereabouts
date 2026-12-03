@@ -29,7 +29,7 @@ pandas==3.0.2 ; python_full_version < '3.14'
 pluggy==1.6.0
 pyarrow==24.0.0
 pydantic==2.13.3
-pydantic-core==2.46.3
+pydantic-core==2.50.5
 pygments==2.20.0
 pytest==9.0.3
 python-dateutil==2.9.0.post0
